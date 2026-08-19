@@ -1,7 +1,7 @@
 ###
 # ---- Builder Stage ----
 ###
-FROM rust:1.88-slim-bookworm AS builder
+FROM rust:1.88-slim-bookworm@sha256:38bc5a86d998772d4aec2348656ed21438d20fcdce2795b56ca434cf21430d89 AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     capnproto libcapnp-dev curl && \
@@ -46,7 +46,7 @@ COPY stratum-apps/ stratum-apps/
 # build target app
 RUN echo "Building ${APP}" && \
     case "$APP" in \
-        pool_sv2) cargo build --release --manifest-path pool-apps/pool/Cargo.toml --target-dir ./ ;; \
+        pool_sv2) cargo build --release --locked --manifest-path pool-apps/pool/Cargo.toml --target-dir ./ ;; \
         jd_client_sv2) cargo build --release --manifest-path miner-apps/jd-client/Cargo.toml --target-dir ./ ;; \
         translator_sv2) cargo build --release --manifest-path miner-apps/translator/Cargo.toml --target-dir ./ ;; \
         *) echo "Unknown APP: $APP" && exit 1 ;; \
@@ -55,7 +55,7 @@ RUN echo "Building ${APP}" && \
 ###
 # ---- Runtime Stage ----
 ###
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:abd67ffcfa541b485a3dff59865ab629aa048a6c613e639d36e7456b0b229241 AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates gettext-base && \
