@@ -11,6 +11,7 @@ WORKDIR /app
 
 # to define what app will be built
 ARG APP
+ARG TARGETARCH
 
 ### caching dependencies
 
@@ -27,7 +28,9 @@ COPY pool-apps/jd-server/Cargo.toml pool-apps/jd-server/Cargo.toml
 COPY miner-apps/jd-client/Cargo.toml miner-apps/jd-client/Cargo.toml
 COPY miner-apps/translator/Cargo.toml miner-apps/translator/Cargo.toml
 
-RUN echo "Fetching deps for ${APP}" && \
+RUN --mount=type=cache,id=gridpool-sv2-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=gridpool-sv2-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    echo "Fetching deps for ${APP}" && \
     case "$APP" in \
         pool_sv2) cargo fetch --manifest-path=pool-apps/pool/Cargo.toml ;; \
         jd_client_sv2) cargo fetch --manifest-path=miner-apps/jd-client/Cargo.toml ;; \
@@ -44,13 +47,17 @@ COPY bitcoin-core-sv2/ bitcoin-core-sv2/
 COPY stratum-apps/ stratum-apps/
 
 # build target app
-RUN echo "Building ${APP}" && \
+RUN --mount=type=cache,id=gridpool-sv2-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=gridpool-sv2-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=gridpool-sv2-target-${TARGETARCH},target=/app/target,sharing=locked \
+    echo "Building ${APP}" && \
     case "$APP" in \
-        pool_sv2) cargo build --release --locked --manifest-path pool-apps/pool/Cargo.toml --target-dir ./ ;; \
-        jd_client_sv2) cargo build --release --manifest-path miner-apps/jd-client/Cargo.toml --target-dir ./ ;; \
-        translator_sv2) cargo build --release --manifest-path miner-apps/translator/Cargo.toml --target-dir ./ ;; \
+        pool_sv2) cargo build --release --locked --manifest-path pool-apps/pool/Cargo.toml --target-dir /app/target ;; \
+        jd_client_sv2) cargo build --release --manifest-path miner-apps/jd-client/Cargo.toml --target-dir /app/target ;; \
+        translator_sv2) cargo build --release --manifest-path miner-apps/translator/Cargo.toml --target-dir /app/target ;; \
         *) echo "Unknown APP: $APP" && exit 1 ;; \
-    esac
+    esac && \
+    install -D "/app/target/release/${APP}" "/out/${APP}"
 
 ###
 # ---- Runtime Stage ----
@@ -65,6 +72,6 @@ WORKDIR /app
 ARG APP
 ENV APP=${APP}
 
-COPY --from=builder /app/release/${APP} /app/${APP}
+COPY --from=builder /out/${APP} /app/${APP}
 
 ENTRYPOINT ["/bin/sh", "-c", "/app/${APP}"]
