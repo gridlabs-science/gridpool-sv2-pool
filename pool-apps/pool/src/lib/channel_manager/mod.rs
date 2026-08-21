@@ -64,6 +64,7 @@ const POOL_ALLOCATION_BYTES: u8 = POOL_SERVER_BYTES + POOL_LOCAL_PREFIX_BYTES;
 const CLIENT_SEARCH_SPACE_BYTES: u8 = 16;
 pub const FULL_EXTRANONCE_SIZE: u8 = POOL_ALLOCATION_BYTES + CLIENT_SEARCH_SPACE_BYTES;
 
+#[allow(clippy::result_large_err)]
 fn commit_gridpool_job_refresh(
     template: &mut NewTemplate<'static>,
     refresh_id: u64,
