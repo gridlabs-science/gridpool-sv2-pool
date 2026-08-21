@@ -5,6 +5,10 @@ audits that lockfile, scans `pool-apps`, scans the complete repository history
 for secrets, and scans the resulting container image. High or critical findings
 in that runtime scope block release.
 
+The repository-history secret scan uses exact Gitleaks fingerprints for 28
+inherited SRI documentation, mock-fixture, and test-vector values. The baseline
+does not use path or rule wildcards, so any new occurrence still fails CI.
+
 The upstream SRI `integration-tests` workspace is not copied into the appliance
 image. Its lockfile currently retains `rustls-webpki 0.101.7` through
 `corepc-node -> minreq`, which Dependabot associates with a malformed-CRL denial
