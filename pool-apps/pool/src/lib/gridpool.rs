@@ -28,6 +28,8 @@ const ADAPTER_TOKEN_HEADER: &str = "X-GridPool-Adapter-Token";
 // selection instead of entering a supervisor restart loop.
 const CHAIN_TIP_REFRESH_WARNING_ATTEMPTS: usize = 600;
 const CHAIN_TIP_REFRESH_DELAY: Duration = Duration::from_millis(50);
+const INITIAL_WORK_RETRY_DELAY: Duration = Duration::from_secs(1);
+const INITIAL_WORK_WARNING_ATTEMPTS: usize = 30;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,7 +151,20 @@ impl GridPoolClient {
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| e.to_string())?;
-        let work = fetch_work(&http, &config.node_url).await?;
+        let mut attempt = 0_usize;
+        let work = loop {
+            match fetch_work(&http, &config.node_url).await {
+                Ok(work) => break work,
+                Err(error) if error.starts_with("permanent:") => return Err(error),
+                Err(error) => {
+                    attempt += 1;
+                    if attempt == 1 || attempt % INITIAL_WORK_WARNING_ATTEMPTS == 0 {
+                        warn!(attempts = attempt, error = %error, "GridPool work is not ready; waiting without issuing SV2 jobs");
+                    }
+                    tokio::time::sleep(INITIAL_WORK_RETRY_DELAY).await;
+                }
+            }
+        };
         let advice = fetch_advice(&http, &config.node_url).await?;
         parse_network(&work.bitcoin_network)?;
         parse_address(&config.fallback_payout_address, &work.bitcoin_network)?;
@@ -612,15 +627,37 @@ fn is_permanent_proof_rejection(status: StatusCode) -> bool {
 }
 
 async fn fetch_work(http: &reqwest::Client, base: &str) -> Result<WorkSelection, String> {
-    http.get(endpoint(base, "api/mining/sv2-work-selection"))
+    let response = http
+        .get(endpoint(base, "api/mining/sv2-work-selection"))
         .send()
         .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("temporary: {e}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        let classification = if matches!(
+            status,
+            StatusCode::CONFLICT
+                | StatusCode::LOCKED
+                | StatusCode::TOO_EARLY
+                | StatusCode::TOO_MANY_REQUESTS
+                | StatusCode::BAD_GATEWAY
+                | StatusCode::SERVICE_UNAVAILABLE
+                | StatusCode::GATEWAY_TIMEOUT
+        ) || status.is_server_error()
+        {
+            "temporary"
+        } else {
+            "permanent"
+        };
+        return Err(format!(
+            "{classification}: GridPool work endpoint returned {status}"
+        ));
+    }
+
+    response
         .json()
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| format!("permanent: invalid GridPool work response: {e}"))
 }
 
 async fn fetch_advice(http: &reqwest::Client, base: &str) -> Result<ShareAdvice, String> {
@@ -871,6 +908,51 @@ mod tests {
             Some("new-tip")
         );
         server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn initial_connect_waits_for_temporarily_unsafe_gridpool_node() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let responses = [
+                ("409 Conflict", r#"{"error":"attached node is in IBD"}"#),
+                (
+                    "200 OK",
+                    r#"{"bitcoinNetwork":"mainnet","activeSnapshotId":"ready","currentTipBlockHash":"tip","minimumDifficultyToEnterReserve":100.0,"coinbaseOutputs":[]}"#,
+                ),
+                (
+                    "200 OK",
+                    r#"{"pulseProofsEnabled":true,"minimumPulseDifficulty":1.0,"pulseTargetIntervalSeconds":30}"#,
+                ),
+            ];
+            for (status, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 2048];
+                let _ = stream.read(&mut request);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+
+        let temp = std::env::temp_dir().join(format!("gridpool-sv2-connect-{}", now_millis()));
+        fs::create_dir_all(&temp).unwrap();
+        let token_path = temp.join("adapter.token");
+        fs::write(&token_path, "0123456789abcdef0123456789abcdef").unwrap();
+        let mut config = client().config;
+        config.node_url = format!("http://{address}");
+        config.adapter_token_file = token_path;
+        config.proof_spool_dir = Some(temp.join("spool"));
+
+        let connected = GridPoolClient::connect(config).await.unwrap();
+
+        assert_eq!(connected.work().active_snapshot_id, "ready");
+        server.join().unwrap();
+        fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]
