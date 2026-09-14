@@ -8,6 +8,14 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      dockerfile:
+        description: Dockerfile for this build
+        type: choice
+        options:
+          - docker/Dockerfile
+          - docker/Dockerfile.security-refresh
+        default: docker/Dockerfile
 
 permissions:
   contents: read
@@ -49,7 +57,7 @@ jobs:
         with:
           context: .
           push: true
-          file: docker/Dockerfile
+          file: ${{ inputs.dockerfile || 'docker/Dockerfile' }}
           build-args: APP=pool_sv2
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=ghcr.io/${{ github.repository }},push-by-digest=true,name-canonical=true,push=true

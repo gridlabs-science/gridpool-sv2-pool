@@ -1,0 +1,7 @@
+# Preserve the tested mining binary; refresh OS security fixes only.
+FROM ghcr.io/gridlabs-science/gridpool-sv2-pool@sha256:3de54e9c51953d2b5089ae90a25b9a0fa046c18c4ae0139b768b77a4cf0ed50e
+RUN sha256sum /app/pool_sv2 > /tmp/pool.sha256 && \
+    apt-get update && apt-get upgrade -y --no-install-recommends && \
+    dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpcre2-8-0)" ge '10.42-1+deb12u1' && \
+    sha256sum -c /tmp/pool.sha256 && \
+    rm -rf /var/lib/apt/lists/* /tmp/pool.sha256
