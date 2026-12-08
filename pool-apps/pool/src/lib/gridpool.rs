@@ -5,7 +5,7 @@
 //! telemetry/full proofs to the colocated GridPool node.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     str::FromStr,
     sync::{Arc, Mutex, RwLock},
@@ -124,6 +124,7 @@ struct TelemetryEntry {
 #[derive(Clone)]
 pub struct GridPoolClient {
     config: GridPoolConfig,
+    operator_fee_exempt_scripts: Arc<HashSet<ScriptBuf>>,
     http: reqwest::Client,
     token: Arc<String>,
     work: Arc<RwLock<WorkSelection>>,
@@ -157,10 +158,16 @@ impl GridPoolClient {
         if let Some(address) = config.operator_fee_address.as_deref() {
             parse_address(address, &work.bitcoin_network)?;
         }
+        let operator_fee_exempt_scripts = config
+            .operator_fee_exempt_addresses
+            .iter()
+            .map(|address| parse_address(address, &work.bitcoin_network))
+            .collect::<Result<HashSet<_>, _>>()?;
 
         let current_tip = work.current_tip_block_hash.clone();
         Ok(Self {
             config,
+            operator_fee_exempt_scripts: Arc::new(operator_fee_exempt_scripts),
             http,
             token: Arc::new(token),
             work: Arc::new(RwLock::new(work)),
@@ -322,6 +329,14 @@ impl GridPoolClient {
     pub fn fee_active(&self, payout_address: &str, unix_seconds: u64) -> bool {
         if self.config.operator_fee_percent <= 0.0 || self.config.operator_fee_address.is_none() {
             return false;
+        }
+        if !self.operator_fee_exempt_scripts.is_empty() {
+            let work = self.work.read().expect("GridPool work lock poisoned");
+            if parse_address(payout_address, &work.bitcoin_network)
+                .is_ok_and(|script| self.operator_fee_exempt_scripts.contains(&script))
+            {
+                return false;
+            }
         }
         let cycle = self.config.fee_cycle_seconds.max(1);
         let duration = ((cycle as f64 * self.config.operator_fee_percent / 100.0).round() as u64)
@@ -752,12 +767,14 @@ mod tests {
                 fallback_payout_address: "bc1qrwsx8fs0l6z7ugp5cvzy6lhss7jlyru3kg9s8y".into(),
                 operator_fee_address: Some("bc1qce93hy5rhg02s6aeu7mfdvxg76x66pqqtrvzs3".into()),
                 operator_fee_percent: 2.0,
+                operator_fee_exempt_addresses: Vec::new(),
                 adapter_token_file: "/tmp/gridpool-test.token".into(),
                 proof_spool_dir: None,
                 refresh_seconds: 10,
                 telemetry_flush_seconds: 5,
                 fee_cycle_seconds: 1_500,
             },
+            operator_fee_exempt_scripts: Arc::new(HashSet::new()),
             http: reqwest::Client::new(),
             token: Arc::new("0123456789abcdef0123456789abcdef".into()),
             work: Arc::new(RwLock::new(WorkSelection {
@@ -870,6 +887,37 @@ mod tests {
             .filter(|second| client.fee_active(&client.config.fallback_payout_address, *second))
             .count();
         assert_eq!(active, 30);
+    }
+
+    #[test]
+    fn exempt_address_keeps_slot_zero_throughout_the_fee_cycle() {
+        let mut client = client();
+        let foundation = "bc1qce93hy5rhg02s6aeu7mfdvxg76x66pqqtrvzs3";
+        let script = parse_address(foundation, "mainnet").unwrap();
+        client.config.operator_fee_address =
+            Some("bc1qd9m04z95mglaxd9e9accmhyjdlmkfmzjprkq4p".into());
+        client.operator_fee_exempt_scripts = Arc::new(HashSet::from([script.clone()]));
+
+        for identity in [
+            foundation.to_string(),
+            format!("{foundation}.donate-alice"),
+            foundation.to_ascii_uppercase(),
+        ] {
+            let payout = client.resolve_channel(&identity).unwrap();
+            assert!((0..1_500).all(|second| !client.fee_active(&payout.payout_address, second)));
+            let outputs = client.coinbase_outputs(&payout, 1_000).unwrap();
+            assert_eq!(outputs[0].script_pubkey, script);
+            assert_eq!(outputs[1].value.to_sat(), 100);
+            assert!(!client.is_fee_job(&outputs, &payout));
+        }
+
+        let other = client.resolve_channel("garage-rig.donate-alice").unwrap();
+        assert_eq!(
+            (0..1_500)
+                .filter(|second| client.fee_active(&other.payout_address, *second))
+                .count(),
+            30
+        );
     }
 
     #[tokio::test]
