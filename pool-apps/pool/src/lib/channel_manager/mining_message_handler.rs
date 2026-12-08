@@ -827,7 +827,7 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                         self.gridpool_channels.get_cloned(&(downstream_id, channel_id)),
                                     ) {
                                         gridpool.record_telemetry(TelemetryDelta {
-                                            channel_id,
+                                            channel_id: (downstream_id, channel_id),
                                             payout_address: payout.payout_address,
                                             username: payout.username,
                                             accepted: false,
@@ -844,10 +844,12 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                             let achieved_difficulty = Target::from_le_bytes(*share_hash.as_ref()).difficulty_float();
                                             let work_difficulty = standard_channel.get_target().difficulty_float();
                                             let fee_work = standard_channel.get_active_job()
+                                                .filter(|job| job.get_job_id() == msg.job_id)
+                                                .or_else(|| standard_channel.get_past_job(msg.job_id))
                                                 .map(|job| gridpool.is_fee_job(job.get_coinbase_outputs(), &payout))
                                                 .unwrap_or(false);
                                             gridpool.record_telemetry(TelemetryDelta {
-                                                channel_id,
+                                                channel_id: (downstream_id, channel_id),
                                                 payout_address: payout.payout_address.clone(),
                                                 username: payout.username.clone(),
                                                 accepted: true,
@@ -901,10 +903,12 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                             let achieved_difficulty = Target::from_le_bytes(*share_hash.as_ref()).difficulty_float();
                                             let work_difficulty = standard_channel.get_target().difficulty_float();
                                             let fee_work = standard_channel.get_active_job()
+                                                .filter(|job| job.get_job_id() == msg.job_id)
+                                                .or_else(|| standard_channel.get_past_job(msg.job_id))
                                                 .map(|job| gridpool.is_fee_job(job.get_coinbase_outputs(), &payout))
                                                 .unwrap_or(false);
                                             gridpool.record_telemetry(TelemetryDelta {
-                                                channel_id,
+                                                channel_id: (downstream_id, channel_id),
                                                 payout_address: payout.payout_address.clone(),
                                                 username: payout.username.clone(),
                                                 accepted: true,
@@ -1153,7 +1157,7 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                         self.gridpool_channels.get_cloned(&(downstream_id, channel_id)),
                                     ) {
                                         gridpool.record_telemetry(TelemetryDelta {
-                                            channel_id,
+                                            channel_id: (downstream_id, channel_id),
                                             payout_address: payout.payout_address,
                                             username: payout.username,
                                             accepted: false,
@@ -1170,10 +1174,12 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                             let achieved_difficulty = Target::from_le_bytes(*share_hash.as_ref()).difficulty_float();
                                             let work_difficulty = extended_channel.get_target().difficulty_float();
                                             let fee_work = extended_channel.get_active_job()
+                                                .filter(|job| job.get_job_id() == msg.job_id)
+                                                .or_else(|| extended_channel.get_past_job(msg.job_id))
                                                 .map(|job| gridpool.is_fee_job(job.get_coinbase_outputs(), &payout))
                                                 .unwrap_or(false);
                                             gridpool.record_telemetry(TelemetryDelta {
-                                                channel_id,
+                                                channel_id: (downstream_id, channel_id),
                                                 payout_address: payout.payout_address.clone(),
                                                 username: payout.username.clone(),
                                                 accepted: true,
@@ -1225,10 +1231,12 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                             let achieved_difficulty = Target::from_le_bytes(*share_hash.as_ref()).difficulty_float();
                                             let work_difficulty = extended_channel.get_target().difficulty_float();
                                             let fee_work = extended_channel.get_active_job()
+                                                .filter(|job| job.get_job_id() == msg.job_id)
+                                                .or_else(|| extended_channel.get_past_job(msg.job_id))
                                                 .map(|job| gridpool.is_fee_job(job.get_coinbase_outputs(), &payout))
                                                 .unwrap_or(false);
                                             gridpool.record_telemetry(TelemetryDelta {
-                                                channel_id,
+                                                channel_id: (downstream_id, channel_id),
                                                 payout_address: payout.payout_address.clone(),
                                                 username: payout.username.clone(),
                                                 accepted: true,

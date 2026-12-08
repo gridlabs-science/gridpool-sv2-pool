@@ -75,7 +75,7 @@ pub struct ShareSubmission {
 
 #[derive(Clone, Debug, Default)]
 pub struct TelemetryDelta {
-    pub channel_id: u32,
+    pub channel_id: (usize, u32),
     pub payout_address: String,
     pub username: String,
     pub accepted: bool,
@@ -86,7 +86,7 @@ pub struct TelemetryDelta {
 
 #[derive(Clone, Debug, Default)]
 struct TelemetryAggregate {
-    channel_id: u32,
+    channel_id: (usize, u32),
     payout_address: String,
     username: String,
     window_start_ms: u128,
@@ -102,6 +102,7 @@ struct TelemetryAggregate {
 #[serde(rename_all = "camelCase")]
 struct TelemetryBatch {
     source_instance: String,
+    channel_scope_version: u8,
     entries: Vec<TelemetryEntry>,
 }
 
@@ -391,7 +392,8 @@ impl GridPoolClient {
 
     pub fn record_telemetry(&self, delta: TelemetryDelta) {
         let now = now_millis();
-        let key = format!("{}:{}", delta.channel_id, delta.payout_address);
+        let (downstream, channel) = delta.channel_id;
+        let key = format!("{downstream}:{channel}:{}", delta.payout_address);
         let mut telemetry = self
             .telemetry
             .lock()
@@ -494,10 +496,11 @@ impl GridPoolClient {
         }
         let batch = TelemetryBatch {
             source_instance: "gridpool-sv2-pool".into(),
+            channel_scope_version: 2,
             entries: drained
                 .iter()
                 .map(|item| TelemetryEntry {
-                    channel_id: item.channel_id.to_string(),
+                    channel_id: format!("{}:{}", item.channel_id.0, item.channel_id.1),
                     payout_address: item.payout_address.clone(),
                     username: item.username.clone(),
                     window_start_utc: iso8601_millis(item.window_start_ms),
@@ -787,6 +790,41 @@ mod tests {
     #[test]
     fn unix_epoch_format_is_rfc3339() {
         assert_eq!(iso8601_millis(0), "1970-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn telemetry_separates_reused_channel_numbers_at_the_same_payout_address() {
+        let mut client = client();
+        client.config.operator_fee_percent = 0.0;
+        let address = "bc1qce93hy5rhg02s6aeu7mfdvxg76x66pqqtrvzs3";
+        let anonymous = client.resolve_channel(address).unwrap();
+        let anonymous_outputs = client.coinbase_outputs(&anonymous, 200).unwrap();
+        assert_eq!(
+            anonymous_outputs[0].script_pubkey,
+            parse_address(address, "mainnet").unwrap()
+        );
+        for (downstream, alias, work) in [(10, "alice", 10.0), (11, "bob", 11.0)] {
+            let identity = format!("{address}.donate-{alias}");
+            let payout = client.resolve_channel(&identity).unwrap();
+            assert_eq!(payout.payout_address, address);
+            assert_eq!(client.coinbase_outputs(&payout, 200).unwrap(), anonymous_outputs);
+            client.record_telemetry(TelemetryDelta {
+                channel_id: (downstream, 2),
+                payout_address: payout.payout_address,
+                username: payout.username,
+                accepted: true,
+                work_difficulty: work,
+                ..Default::default()
+            });
+        }
+        let aggregates = client.telemetry.lock().unwrap();
+        assert_eq!(aggregates.len(), 2);
+        assert!(aggregates
+            .values()
+            .any(|sample| sample.username.ends_with("alice") && sample.accepted_work_difficulty == 10.0));
+        assert!(aggregates
+            .values()
+            .any(|sample| sample.username.ends_with("bob") && sample.accepted_work_difficulty == 11.0));
     }
 
     #[test]
