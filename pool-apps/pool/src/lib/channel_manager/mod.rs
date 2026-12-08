@@ -67,18 +67,15 @@ pub const FULL_EXTRANONCE_SIZE: u8 = POOL_ALLOCATION_BYTES + CLIENT_SEARCH_SPACE
 fn commit_gridpool_job_refresh(
     template: &mut NewTemplate<'static>,
     refresh_id: u64,
-) -> Result<(), PoolErrorKind> {
+) -> Result<(), &'static str> {
     let mut prefix = template.coinbase_prefix.to_owned_bytes();
     prefix.push(8);
     prefix.extend_from_slice(&refresh_id.to_le_bytes());
     if prefix.len() > 100 {
-        return Err(PoolErrorKind::Configuration(
-            "GridPool fee job coinbase prefix exceeds consensus limit".into(),
-        ));
+        return Err("GridPool fee job coinbase prefix exceeds consensus limit");
     }
-    template.coinbase_prefix = B0255::try_from(prefix).map_err(|_| {
-        PoolErrorKind::Configuration("GridPool fee job coinbase prefix exceeds B0255".into())
-    })?;
+    template.coinbase_prefix =
+        B0255::try_from(prefix).map_err(|_| "GridPool fee job coinbase prefix exceeds B0255")?;
     Ok(())
 }
 
@@ -534,7 +531,8 @@ impl ChannelManager {
         // A fee schedule can cycle miner -> operator -> miner while the Bitcoin
         // template is unchanged. Commit each transition into the coinbase so a
         // new job ID can never recreate an older header search space.
-        commit_gridpool_job_refresh(&mut template, now).map_err(PoolError::shutdown)?;
+        commit_gridpool_job_refresh(&mut template, now)
+            .map_err(|reason| PoolError::shutdown(PoolErrorKind::Configuration(reason.into())))?;
         let mut messages: Vec<RouteMessageTo> = Vec::new();
 
         self.downstreams.try_for_each(|downstream_id, downstream| {

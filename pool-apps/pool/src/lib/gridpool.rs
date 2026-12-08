@@ -807,7 +807,10 @@ mod tests {
             let identity = format!("{address}.donate-{alias}");
             let payout = client.resolve_channel(&identity).unwrap();
             assert_eq!(payout.payout_address, address);
-            assert_eq!(client.coinbase_outputs(&payout, 200).unwrap(), anonymous_outputs);
+            assert_eq!(
+                client.coinbase_outputs(&payout, 200).unwrap(),
+                anonymous_outputs
+            );
             client.record_telemetry(TelemetryDelta {
                 channel_id: (downstream, 2),
                 payout_address: payout.payout_address,
@@ -821,10 +824,12 @@ mod tests {
         assert_eq!(aggregates.len(), 2);
         assert!(aggregates
             .values()
-            .any(|sample| sample.username.ends_with("alice") && sample.accepted_work_difficulty == 10.0));
+            .any(|sample| sample.username.ends_with("alice")
+                && sample.accepted_work_difficulty == 10.0));
         assert!(aggregates
             .values()
-            .any(|sample| sample.username.ends_with("bob") && sample.accepted_work_difficulty == 11.0));
+            .any(|sample| sample.username.ends_with("bob")
+                && sample.accepted_work_difficulty == 11.0));
     }
 
     #[test]
