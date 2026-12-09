@@ -62,6 +62,8 @@ pub struct GridPoolConfig {
     pub operator_fee_address: Option<String>,
     #[serde(default = "default_operator_fee_percent")]
     pub operator_fee_percent: f64,
+    #[serde(default)]
+    pub operator_fee_exempt_addresses: Vec<String>,
     pub adapter_token_file: PathBuf,
     #[serde(default)]
     pub proof_spool_dir: Option<PathBuf>,

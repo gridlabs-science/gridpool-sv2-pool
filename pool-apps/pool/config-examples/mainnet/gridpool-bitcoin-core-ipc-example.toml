@@ -27,6 +27,9 @@ refresh_seconds = 10
 telemetry_flush_seconds = 5
 # At 2%, a 1500-second cycle creates a staggered 30-second operator work slice.
 fee_cycle_seconds = 1500
+# Optional mainnet payout addresses exempt from hosted operator work slices.
+# Matching uses the validated payout script, not the worker label.
+operator_fee_exempt_addresses = []
 
 [template_provider_type.BitcoinCoreIpc]
 version = 31

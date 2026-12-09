@@ -67,18 +67,15 @@ pub const FULL_EXTRANONCE_SIZE: u8 = POOL_ALLOCATION_BYTES + CLIENT_SEARCH_SPACE
 fn commit_gridpool_job_refresh(
     template: &mut NewTemplate<'static>,
     refresh_id: u64,
-) -> Result<(), PoolErrorKind> {
+) -> Result<(), &'static str> {
     let mut prefix = template.coinbase_prefix.to_owned_bytes();
     prefix.push(8);
     prefix.extend_from_slice(&refresh_id.to_le_bytes());
     if prefix.len() > 100 {
-        return Err(PoolErrorKind::Configuration(
-            "GridPool fee job coinbase prefix exceeds consensus limit".into(),
-        ));
+        return Err("GridPool fee job coinbase prefix exceeds consensus limit");
     }
-    template.coinbase_prefix = B0255::try_from(prefix).map_err(|_| {
-        PoolErrorKind::Configuration("GridPool fee job coinbase prefix exceeds B0255".into())
-    })?;
+    template.coinbase_prefix =
+        B0255::try_from(prefix).map_err(|_| "GridPool fee job coinbase prefix exceeds B0255")?;
     Ok(())
 }
 
@@ -461,58 +458,80 @@ impl ChannelManager {
         };
         self.coinbase_output_constraints(constraint_outputs).await?;
 
-        task_manager.spawn(async move {
-            let cm = self.clone();
-            let vardiff_future = self.run_vardiff_loop();
-            tokio::pin!(vardiff_future);
-            let mut gridpool_fee_interval =
-                tokio::time::interval(std::time::Duration::from_secs(1));
-            loop {
-                let mut cm_template = cm.clone();
-                let mut cm_downstreams = cm.clone();
-                tokio::select! {
-                    biased;
-                    _ = cancellation_token.cancelled() => {
-                        info!("Channel Manager: received shutdown signal");
+        task_manager.spawn(self.run(cancellation_token));
+        Ok(())
+    }
+
+    async fn run(self, cancellation_token: CancellationToken) {
+        let mut cm = self.clone();
+        let vardiff_future = self.run_vardiff_loop();
+        tokio::pin!(vardiff_future);
+        let mut gridpool_fee_interval = tokio::time::interval(std::time::Duration::from_secs(1));
+        gridpool_fee_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancellation_token.cancelled() => {
+                    info!("Channel Manager: received shutdown signal");
+                    break;
+                }
+                res = &mut vardiff_future => {
+                    warn!("Vardiff loop finished unexpectedly: {res:?}");
+                    cancellation_token.cancel();
+                    break;
+                }
+                received = self.channel_manager_io.tp_receiver.recv() => {
+                    let Ok(message) = received else {
+                        cancellation_token.cancel();
                         break;
-                    }
-                    res = &mut vardiff_future => {
-                        info!("Vardiff loop completed with: {res:?}");
-                    }
-                    res = cm_template.handle_template_provider_message() => {
-                        if let Err(e) = res {
-                            error!(error = ?e, "Error handling Template Receiver message");
-                            if let LoopControl::Break = cm.handle_error_action(
-                                "ChannelManager::handle_template_provider_message",
-                                &e,
-                                &cancellation_token,
-                            ) {
-                                break;
-                            }
-                        }
-                    }
-                    res = cm_downstreams.handle_downstream_mining_message() => {
-                        if let Err(e) = res {
-                            error!(error = ?e, "Error handling Downstreams message");
-                            if let LoopControl::Break = cm.handle_error_action(
-                                "ChannelManager::handle_downstream_mining_message",
-                                &e,
-                                &cancellation_token,
-                            ) {
-                                break;
-                            }
-                        }
-                    }
-                    _ = gridpool_fee_interval.tick(), if cm.gridpool.is_some() => {
-                        if let Err(e) = cm.clone().refresh_gridpool_fee_jobs().await {
-                            warn!(error = ?e.kind, "Unable to refresh GridPool fee jobs");
+                    };
+                    // Only race the receives. A dequeued template must finish payout
+                    // reconciliation before the next prevhash can activate it.
+                    let res = tokio::select! {
+                        biased;
+                        _ = cancellation_token.cancelled() => break,
+                        res = cm.handle_template_distribution_message_from_server(None, message, None) => res,
+                    };
+                    if let Err(e) = res {
+                        error!(error = ?e, "Error handling Template Receiver message");
+                        if let LoopControl::Break = cm.handle_error_action(
+                            "ChannelManager::handle_template_provider_message",
+                            &e,
+                            &cancellation_token,
+                        ) {
+                            break;
                         }
                     }
                 }
+                received = self.channel_manager_io.downstream_receiver.recv() => {
+                    let Ok((downstream_id, message, tlv_fields)) = received else {
+                        cancellation_token.cancel();
+                        break;
+                    };
+                    let res = tokio::select! {
+                        biased;
+                        _ = cancellation_token.cancelled() => break,
+                        res = cm.handle_mining_message_from_client(Some(downstream_id), message, tlv_fields.as_deref()) => res,
+                    };
+                    if let Err(e) = res {
+                        error!(error = ?e, "Error handling Downstreams message");
+                        if let LoopControl::Break = cm.handle_error_action(
+                            "ChannelManager::handle_downstream_mining_message",
+                            &e,
+                            &cancellation_token,
+                        ) {
+                            break;
+                        }
+                    }
+                }
+                _ = gridpool_fee_interval.tick(), if cm.gridpool.is_some() => {
+                    if let Err(e) = cm.refresh_gridpool_fee_jobs().await {
+                        warn!(error = ?e.kind, "Unable to refresh GridPool fee jobs");
+                    }
+                }
             }
-            self.channel_manager_io.close();
-        });
-        Ok(())
+        }
+        self.channel_manager_io.close();
     }
 
     async fn refresh_gridpool_fee_jobs(&mut self) -> PoolResult<(), error::ChannelManager> {
@@ -534,7 +553,8 @@ impl ChannelManager {
         // A fee schedule can cycle miner -> operator -> miner while the Bitcoin
         // template is unchanged. Commit each transition into the coinbase so a
         // new job ID can never recreate an older header search space.
-        commit_gridpool_job_refresh(&mut template, now).map_err(PoolError::shutdown)?;
+        commit_gridpool_job_refresh(&mut template, now)
+            .map_err(|reason| PoolError::shutdown(PoolErrorKind::Configuration(reason.into())))?;
         let mut messages: Vec<RouteMessageTo> = Vec::new();
 
         self.downstreams.try_for_each(|downstream_id, downstream| {
@@ -647,32 +667,6 @@ impl ChannelManager {
         self.channel_manager_io
             .downstream_sender
             .remove(&downstream_id);
-    }
-
-    // Handles messages received from the TP subsystem.
-    //
-    // This method listens for incoming frames on the `tp_receiver` channel.
-    // - If the frame contains a TemplateDistribution message, it forwards it to the template
-    //   distribution message handler.
-    // - If the frame contains any unsupported message type, an error is returned.
-    async fn handle_template_provider_message(&mut self) -> PoolResult<(), error::ChannelManager> {
-        if let Ok(message) = self.channel_manager_io.tp_receiver.recv().await {
-            self.handle_template_distribution_message_from_server(None, message, None)
-                .await?;
-        }
-        Ok(())
-    }
-
-    async fn handle_downstream_mining_message(&mut self) -> PoolResult<(), error::ChannelManager> {
-        if let Ok((downstream_id, message, tlv_fields)) =
-            self.channel_manager_io.downstream_receiver.recv().await
-        {
-            let tlv_slice = tlv_fields.as_deref();
-            self.handle_mining_message_from_client(Some(downstream_id), message, tlv_slice)
-                .await?;
-        }
-
-        Ok(())
     }
 
     // Runs the vardiff on extended channel.
@@ -954,10 +948,17 @@ impl RouteMessageTo<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::commit_gridpool_job_refresh;
+    use super::*;
+    use std::time::Duration;
     use stratum_apps::stratum_core::{
-        binary_sv2::{Seq0255, B0255, B064K},
-        template_distribution_sv2::NewTemplate,
+        binary_sv2::{Seq0255, B064K},
+        bitcoin::consensus::serialize,
+        mining_sv2::CloseChannel,
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        sync::oneshot,
+        time::{sleep, timeout},
     };
 
     fn template() -> NewTemplate<'static> {
@@ -995,5 +996,136 @@ mod tests {
             original.coinbase_prefix,
             returning_miner_slice.coinbase_prefix
         );
+    }
+
+    #[tokio::test]
+    async fn delayed_payout_reconciliation_keeps_template_and_prevhash_in_order() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let node_url = format!("http://{}", listener.local_addr().unwrap());
+        let (request_seen, request_arrived) = oneshot::channel();
+        let (release_reply, wait_reply) = oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            let mut request = [0; 2048];
+            assert!(connection.read(&mut request).await.unwrap() > 0);
+            request_seen.send(()).unwrap();
+            wait_reply.await.unwrap();
+            let body = r#"{"bitcoinNetwork":"mainnet","activeSnapshotId":"new-snapshot","currentTipBlockHash":"next-tip","minimumDifficultyToEnterReserve":100.0,"coinbaseOutputs":[]}"#;
+            connection
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len(),
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+        let (templates, tp_receiver) = unbounded();
+        let (tp_sender, _tp_outgoing) = unbounded();
+        let (miners, downstream_receiver) = unbounded();
+        let coinbase_reward_script = CoinbaseRewardScript::from_descriptor(
+            "raw(00141111111111111111111111111111111111111111)",
+        )
+        .unwrap();
+        let coinbase_outputs = serialize(&vec![TxOut {
+            value: Amount::from_sat(1),
+            script_pubkey: coinbase_reward_script.script_pubkey(),
+        }]);
+        let mut first = template();
+        first.future_template = true;
+        let prevhash = |template_id| SetNewPrevHash {
+            template_id,
+            prev_hash: [template_id as u8; 32].into(),
+            header_timestamp: 1_800_000_000,
+            n_bits: 0x207f_ffff,
+            target: [0; 32].into(),
+        };
+        let cm = ChannelManager {
+            downstreams: SharedMap::new(),
+            extranonce_allocator: SharedLock::new(
+                ExtranonceAllocator::new(vec![0], FULL_EXTRANONCE_SIZE, POOL_MAX_CHANNELS).unwrap(),
+            ),
+            downstream_id_factory: Arc::new(AtomicUsize::new(1)),
+            vardiff: SharedMap::new(),
+            coinbase_outputs,
+            last_new_prev_hash: SharedLock::new(Some(prevhash(1))),
+            last_future_template: SharedLock::new(Some(first.clone())),
+            channel_manager_io: ChannelManagerIo {
+                tp_sender,
+                tp_receiver,
+                downstream_sender: SharedMap::new(),
+                downstream_receiver,
+            },
+            pool_tag_string: "test".into(),
+            share_batch_size: 1,
+            shares_per_minute: 6.0,
+            coinbase_reward_script,
+            supported_extensions: vec![],
+            required_extensions: vec![],
+            job_declarator: None,
+            gridpool: Some(crate::gridpool::tests::client_at(node_url)),
+            gridpool_channels: SharedMap::new(),
+        };
+        let cancellation = CancellationToken::new();
+        let runner = tokio::spawn(cm.clone().run(cancellation.clone()));
+        templates
+            .send(TemplateDistribution::NewTemplate(NewTemplate {
+                template_id: 2,
+                ..first
+            }))
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(3), request_arrived)
+            .await
+            .unwrap()
+            .unwrap();
+        templates
+            .send(TemplateDistribution::SetNewPrevHash(prevhash(2)))
+            .await
+            .unwrap();
+        miners
+            .send((
+                0,
+                Mining::CloseChannel(CloseChannel {
+                    channel_id: 1,
+                    reason_code: "test".to_string().try_into().unwrap(),
+                }),
+                None,
+            ))
+            .await
+            .unwrap();
+
+        // A miner frame and at least one fee tick are now available while the HTTP
+        // response is held. Neither can cancel the dequeued NewTemplate.
+        sleep(Duration::from_millis(1_100)).await;
+        assert_eq!(templates.len(), 1);
+        assert_eq!(miners.len(), 1);
+        release_reply.send(()).unwrap();
+        timeout(Duration::from_secs(3), async {
+            while !cm
+                .last_new_prev_hash
+                .with(|value| value.as_ref().is_some_and(|tip| tip.template_id == 2))
+                .unwrap()
+                || !miners.is_empty()
+            {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            cm.last_future_template.get().unwrap().unwrap().template_id,
+            2
+        );
+        assert!(cm.bootstrap_group_channel(1).unwrap().is_some());
+        assert!(!cancellation.is_cancelled());
+        cancellation.cancel();
+        timeout(Duration::from_secs(3), runner)
+            .await
+            .unwrap()
+            .unwrap();
+        server.await.unwrap();
     }
 }
