@@ -17,7 +17,7 @@ use stratum_apps::stratum_core::{
         server::{
             error::{ExtendedChannelError, StandardChannelError},
             extended::ExtendedChannel,
-            share_accounting::{ShareValidationError, ShareValidationResult},
+            share_accounting::{ShareAccounting, ShareValidationError, ShareValidationResult},
             standard::StandardChannel,
         },
         Vardiff, VardiffState,
@@ -40,6 +40,35 @@ use crate::{
     gridpool::{ChannelPayout, ShareSubmission, TelemetryDelta},
     utils::{create_close_channel_msg, PayoutMode, PayoutModeError},
 };
+
+fn accepted_work_since(accounting: &ShareAccounting, before: f64) -> f64 {
+    accounting.get_share_work_sum() - before
+}
+
+#[cfg(test)]
+mod telemetry_work_tests {
+    use super::*;
+
+    #[test]
+    fn credited_work_follows_validated_target_not_acknowledgement_batches() {
+        for batch_size in [1, 10] {
+            let mut accounting = ShareAccounting::new(batch_size);
+            for (index, job_difficulty) in [2_328.25, 541.5, 2_328.25].into_iter().enumerate() {
+                let before = accounting.get_share_work_sum();
+                let sequence = (index + 1) as u32;
+                accounting.update_share_accounting(
+                    job_difficulty,
+                    sequence,
+                    sha256d::Hash::hash(&sequence.to_le_bytes()),
+                );
+                if accounting.should_acknowledge() || sequence == 2 {
+                    accounting.mark_batch_acknowledged();
+                }
+                assert_eq!(accepted_work_since(&accounting, before), job_difficulty);
+            }
+        }
+    }
+}
 
 fn build_standard_gridpool_proof(
     pool_tag: &str,
@@ -820,7 +849,10 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                             .standard_channels
                             .with_mut(&channel_id, |standard_channel| {
                                 let mut messages: Vec<RouteMessageTo> = Vec::new();
+                                let work_before = standard_channel.get_share_accounting().get_share_work_sum();
                                 let res = standard_channel.validate_share(msg.clone());
+                                // SRI counts work at the submitted job's target, even after vardiff changes.
+                                let work_difficulty = accepted_work_since(standard_channel.get_share_accounting(), work_before);
                                 if res.is_err() {
                                     if let (Some(gridpool), Some(payout)) = (
                                         self.gridpool.as_ref(),
@@ -842,7 +874,6 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                             self.gridpool_channels.get_cloned(&(downstream_id, channel_id)),
                                         ) {
                                             let achieved_difficulty = Target::from_le_bytes(*share_hash.as_ref()).difficulty_float();
-                                            let work_difficulty = standard_channel.get_target().difficulty_float();
                                             let fee_work = standard_channel.get_active_job()
                                                 .filter(|job| job.get_job_id() == msg.job_id)
                                                 .or_else(|| standard_channel.get_past_job(msg.job_id))
@@ -883,8 +914,7 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                                     .into(),
                                             );
                                         } else {
-                                            let share_work =
-                                                standard_channel.get_target().difficulty_float();
+                                            let share_work = work_difficulty;
                                             info!(
                                                 "SubmitSharesStandard: valid share | downstream_id: {}, channel_id: {}, sequence_number: {}, share_hash: {}, share_work: {} ✅",
                                                 downstream_id, channel_id, msg.sequence_number, share_hash, share_work
@@ -901,7 +931,6 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                             self.gridpool_channels.get_cloned(&(downstream_id, channel_id)),
                                         ) {
                                             let achieved_difficulty = Target::from_le_bytes(*share_hash.as_ref()).difficulty_float();
-                                            let work_difficulty = standard_channel.get_target().difficulty_float();
                                             let fee_work = standard_channel.get_active_job()
                                                 .filter(|job| job.get_job_id() == msg.job_id)
                                                 .or_else(|| standard_channel.get_past_job(msg.job_id))
@@ -1150,7 +1179,10 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                             .extended_channels
                             .with_mut(&channel_id, |extended_channel| {
                                 let mut messages: Vec<RouteMessageTo> = Vec::new();
+                                let work_before = extended_channel.get_share_accounting().get_share_work_sum();
                                 let res = extended_channel.validate_share(msg.clone());
+                                // SRI counts work at the submitted job's target, even after vardiff changes.
+                                let work_difficulty = accepted_work_since(extended_channel.get_share_accounting(), work_before);
                                 if res.is_err() {
                                     if let (Some(gridpool), Some(payout)) = (
                                         self.gridpool.as_ref(),
@@ -1172,7 +1204,6 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                             self.gridpool_channels.get_cloned(&(downstream_id, channel_id)),
                                         ) {
                                             let achieved_difficulty = Target::from_le_bytes(*share_hash.as_ref()).difficulty_float();
-                                            let work_difficulty = extended_channel.get_target().difficulty_float();
                                             let fee_work = extended_channel.get_active_job()
                                                 .filter(|job| job.get_job_id() == msg.job_id)
                                                 .or_else(|| extended_channel.get_past_job(msg.job_id))
@@ -1211,8 +1242,7 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                                     .into(),
                                             );
                                         } else {
-                                            let share_work =
-                                                extended_channel.get_target().difficulty_float();
+                                            let share_work = work_difficulty;
                                             info!(
                                                 "SubmitSharesExtended: valid share | downstream_id: {}, channel_id: {}, sequence_number: {}, share_hash: {}, share_work: {} ✅",
                                                 downstream_id, channel_id, msg.sequence_number, share_hash, share_work
@@ -1229,7 +1259,6 @@ impl HandleMiningMessagesFromClientAsync for ChannelManager {
                                             self.gridpool_channels.get_cloned(&(downstream_id, channel_id)),
                                         ) {
                                             let achieved_difficulty = Target::from_le_bytes(*share_hash.as_ref()).difficulty_float();
-                                            let work_difficulty = extended_channel.get_target().difficulty_float();
                                             let fee_work = extended_channel.get_active_job()
                                                 .filter(|job| job.get_job_id() == msg.job_id)
                                                 .or_else(|| extended_channel.get_past_job(msg.job_id))
