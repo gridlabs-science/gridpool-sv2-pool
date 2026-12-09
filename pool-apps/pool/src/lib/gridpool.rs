@@ -752,7 +752,7 @@ fn iso8601_millis(ms: u128) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         io::{Read, Write},
@@ -761,9 +761,13 @@ mod tests {
     };
 
     fn client() -> GridPoolClient {
+        client_at("http://127.0.0.1:5000".into())
+    }
+
+    pub(crate) fn client_at(node_url: String) -> GridPoolClient {
         GridPoolClient {
             config: GridPoolConfig {
-                node_url: "http://127.0.0.1:5000".into(),
+                node_url,
                 fallback_payout_address: "bc1qrwsx8fs0l6z7ugp5cvzy6lhss7jlyru3kg9s8y".into(),
                 operator_fee_address: Some("bc1qce93hy5rhg02s6aeu7mfdvxg76x66pqqtrvzs3".into()),
                 operator_fee_percent: 2.0,
